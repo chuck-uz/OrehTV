@@ -3,6 +3,11 @@
 {
 	admin off
 	auto_https off
+	servers {
+		# Внешний прокси (у нас CT103, TVOREH_EDGE_PROXY в .env): его X-Forwarded-For не затираем — API по нему
+		# считает неверные пароли админки. Не задан — 192.0.2.255 (адрес для документации, не встречается).
+		trusted_proxies static {$TVOREH_EDGE_PROXY:192.0.2.255}
+	}
 }
 
 :80 {
@@ -16,9 +21,11 @@
 		max_size 64KB
 	}
 
-	# Внешний прокси (CT103) — только /admin/* (у него свой пароль ниже); всё для ТВ — только из LAN.
+	# Внешний прокси — только /admin/* (у него свой пароль ниже); всё для ТВ — только из LAN. Адреса — в .env:
+	# TVOREH_EDGE_PROXY (у нас CT103) и TVOREH_OUTSIDE — прочие «чужие» адреса LAN (у нас Proxmox-хост: через него,
+	# маршрутом подсети Tailscale с SNAT, приходят все узлы Tailscale). У друзей пусто — правило ничего не закрывает.
 	@outsideTv {
-		remote_ip 192.168.88.26
+		remote_ip {$TVOREH_EDGE_PROXY:192.0.2.255} {$TVOREH_OUTSIDE:192.0.2.255}
 		not path /admin/*
 	}
 	handle @outsideTv {
@@ -32,19 +39,25 @@
 
 	# TMDB через нас: ключ подставляет сервер, в APK его нет. Картинки — тоже здесь (/tmdb/img/*).
 	@tmdbApi path /tmdb/api/*
+	# Старые APK шлют ID устройства в account_email: forward_auth его ещё видит, в TMDB он не уходит.
+	# route — порядок как написан (без него Caddy ставит uri и rewrite раньше forward_auth).
 	handle @tmdbApi {
-		forward_auth api:8000 {
-			uri /auth
-		}
-		uri strip_prefix /tmdb/api
-		rewrite * {path}?{query}&api_key={file./secrets/tmdb.key}
-		reverse_proxy https://api.themoviedb.org {
-			header_up Host api.themoviedb.org
-			header_up -X-Device
+		route {
+			forward_auth api:8000 {
+				uri /auth
+			}
+			uri query -account_email
+			uri strip_prefix /tmdb/api
+			rewrite * {path}?{query}&api_key={file./secrets/tmdb.key}
+			reverse_proxy https://api.themoviedb.org {
+				header_up Host api.themoviedb.org
+				header_up -X-Device
+			}
 		}
 	}
 	@tmdbImg path /tmdb/img/*
 	handle @tmdbImg {
+		uri query -account_email
 		uri strip_prefix /tmdb/img
 		reverse_proxy https://image.tmdb.org {
 			header_up Host image.tmdb.org

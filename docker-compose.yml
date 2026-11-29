@@ -18,6 +18,9 @@ services:
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - ./secrets:/secrets:ro   # tmdb.key подставляется в /tmdb/api/* ({file./secrets/tmdb.key})
+    environment:
+      TVOREH_EDGE_PROXY: ${TVOREH_EDGE_PROXY:-192.0.2.255}   # внешний прокси (у нас CT103), см. Caddyfile; 192.0.2.255 — «нет»
+      TVOREH_OUTSIDE: ${TVOREH_OUTSIDE:-192.0.2.255}         # прочие адреса LAN, которым ТВ-часть закрыта (у нас Proxmox-хост)
     depends_on: [api]
     logging:
       options: { max-size: "5m", max-file: "3" }
@@ -44,6 +47,7 @@ services:
       SHOWCASE_REPO: ${SHOWCASE_REPO:-chuck-uz/OrehTV}
       UPDATES_CHANNEL: ${UPDATES_CHANNEL:-release}  # release — основные релизы; prerelease — и предварительные (наш сервер)
       SNAPSHOT_PUBLISH: ${SNAPSHOT_PUBLISH:-0}      # 1 только у нас: еженедельный снимок базы JacRed на витрину (secrets/github.key)
+      TVOREH_EDGE_PROXY: ${TVOREH_EDGE_PROXY:-}     # за ним — настоящий адрес клиента (счёт неверных паролей админки)
     volumes:
       - ./data:/data
       - ./secrets:/secrets
