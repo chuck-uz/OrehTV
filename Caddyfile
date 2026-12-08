@@ -1,0 +1,91 @@
+# Единственный вход бэкенда TVOREH. Только домашняя сеть; через внешний прокси (если есть) — лишь админка.
+# Ключ TMDB — файл secrets/tmdb.key (его пишет мастер /setup или админка); пароль админки — у API (data/admin.json).
+{
+	admin off
+	auto_https off
+	servers {
+		# Внешний прокси (TVOREH_EDGE_PROXY в .env): его X-Forwarded-For не затираем — API по нему
+		# считает неверные пароли админки. Не задан — 192.0.2.255 (адрес для документации, не встречается).
+		trusted_proxies static {$TVOREH_EDGE_PROXY:192.0.2.255}
+	}
+}
+
+:80 {
+	# Журнал запросов (JSON в docker logs): статусы /video и /tv/debrid/play для разбора обрывов.
+	log {
+		output stdout
+		format json
+	}
+	encode zstd gzip
+	request_body {
+		max_size 64KB
+	}
+
+	# Внешний прокси — только /admin/* (у него свой пароль ниже); всё для ТВ — только из LAN. Адреса — в .env:
+	# TVOREH_EDGE_PROXY и TVOREH_OUTSIDE — прочие «чужие» адреса LAN (например, шлюз VPN, через который приходят
+	# удалённые устройства). Обычно пусто — правило ничего не закрывает.
+	@outsideTv {
+		remote_ip {$TVOREH_EDGE_PROXY:192.0.2.255} {$TVOREH_OUTSIDE:192.0.2.255}
+		not path /admin/*
+	}
+	handle @outsideTv {
+		respond "только дома" 403
+	}
+
+	# Админка и документация API — за паролем, его проверяет сам API (basic auth; пароль задаёт мастер /setup).
+	handle /admin/* {
+		reverse_proxy api:8000
+	}
+
+	# TMDB через нас: ключ подставляет сервер, в APK его нет. Картинки — тоже здесь (/tmdb/img/*).
+	@tmdbApi path /tmdb/api/*
+	# Старые APK шлют ID устройства в account_email: forward_auth его ещё видит, в TMDB он не уходит.
+	# route — порядок как написан (без него Caddy ставит uri и rewrite раньше forward_auth).
+	handle @tmdbApi {
+		route {
+			forward_auth api:8000 {
+				uri /auth
+			}
+			uri query -account_email
+			uri strip_prefix /tmdb/api
+			rewrite * {path}?{query}&api_key={file./secrets/tmdb.key}
+			reverse_proxy https://api.themoviedb.org {
+				header_up Host api.themoviedb.org
+				header_up -X-Device
+			}
+		}
+	}
+	@tmdbImg path /tmdb/img/*
+	handle @tmdbImg {
+		uri query -account_email
+		uri strip_prefix /tmdb/img
+		reverse_proxy https://image.tmdb.org {
+			header_up Host image.tmdb.org
+			header_up -X-Device
+		}
+	}
+
+	# Видео: TorrServer только через нас и только с ключом устройства. Большие ответы, без буферизации.
+	handle /video/* {
+		forward_auth api:8000 {
+			uri /auth
+		}
+		uri strip_prefix /video
+		reverse_proxy torrserver:8090 {
+			flush_interval -1
+			transport http {
+				read_timeout 1h
+			}
+		}
+	}
+
+	# Всё остальное — API (ключ устройства проверяет оно само).
+	handle {
+		reverse_proxy api:8000 {
+			flush_interval -1
+			transport http {
+				read_timeout 1h
+			}
+		}
+	}
+}
